@@ -1,0 +1,4 @@
+# Applied with patch(1) to LF sources: keep it LF on checkout.
+*.patch eol=lf
+# Run by bash (MSYS2): a CR at line ends breaks it.
+*.sh eol=lf

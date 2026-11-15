@@ -1,0 +1,5 @@
+max_width = 200
+use_small_heuristics = "Max"
+fn_params_layout = "Compressed"
+short_array_element_width_threshold = 32
+newline_style = "Unix"

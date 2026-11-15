@@ -1,0 +1,4 @@
+# The C runtime linked statically, as the C libraries linked in are built (/MT): the exe
+# then needs nothing beyond Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

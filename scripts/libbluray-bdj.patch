@@ -1,0 +1,86 @@
+diff -ru a/src/libbluray/bdj/java/java/awt/BDRootWindow.java b/src/libbluray/bdj/java/java/awt/BDRootWindow.java
+--- a/src/libbluray/bdj/java/java/awt/BDRootWindow.java
++++ b/src/libbluray/bdj/java/java/awt/BDRootWindow.java
+@@ -91,7 +91,9 @@
+ 
+     public void notifyChanged() {
+         if (!isVisible()) {
+-            logger.error("sync(): not visible");
++            /* KBluRay, 2026: info, as in sync(): discs draw into a hidden plane (as menus
++             * change, and at close), which is kept for when it's shown. */
++            logger.info("notifyChanged(): not visible");
+             return;
+         }
+         synchronized (this) {
+diff -ru a/src/libbluray/bdj/java/org/videolan/BDJAppProxy.java b/src/libbluray/bdj/java/org/videolan/BDJAppProxy.java
+--- a/src/libbluray/bdj/java/org/videolan/BDJAppProxy.java
++++ b/src/libbluray/bdj/java/org/videolan/BDJAppProxy.java
+@@ -283,9 +283,20 @@
+             return false;
+         if ((state != NOT_LOADED) && (state != LOADED)) {
+             try {
++                context.setDestroying();
+                 xlet.destroyXlet(force);
+ 
+                 context.closeSockets();
++                /* KBluRay, 2026: calls into this Xlet from others end now, as they would 1 s later
++                 * (the group's threads are interrupted after waitForShutdown): one may wait
++                 * there for an event this Xlet won't see (see IxcRegistryImpl.invoke). */
++                Thread[] threads = new Thread[context.getThreadGroup().activeCount() + 8];
++                int count = context.getThreadGroup().enumerate(threads);
++                for (int i = 0; i < count; i++) {
++                    if (threads[i].getName().startsWith("Ixc Remote thread ")) {
++                        threads[i].interrupt();
++                    }
++                }
+                 context.getThreadGroup().waitForShutdown(1000, 1 + context.numEventQueueThreads());
+ 
+                 context.exitXlet();
+diff -ru a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java b/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
+--- a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
++++ b/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
+@@ -193,6 +193,15 @@
+         return released;
+     }
+ 
++    /* KBluRay, 2026: in destroyXlet() (see IxcRegistryImpl.invoke) */
++    protected void setDestroying() {
++        destroying = true;
++    }
++
++    public boolean isDestroying() {
++        return destroying;
++    }
++
+     /*
+     public boolean isDestroyed() {
+         if (released)
+@@ -546,6 +555,7 @@
+     }
+ 
+     private boolean released = false;
++    private volatile boolean destroying = false;
+     private String[] args;
+     private AppID appid;
+     private String homeMountPoint = null;
+diff -ru a/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java b/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java
+--- a/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java
++++ b/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java
+@@ -234,6 +234,17 @@
+ 
+             Thread remoteThread = new Thread(remoteObj.context.getThreadGroup(), remoteMethod, "Ixc Remote thread " + method);
+ 
++            /* KBluRay, 2026: a call with nothing to return, from an Xlet being destroyed, runs
++             * without waiting for it. The callee may wait in it for the title change the
++             * caller is being destroyed for, which comes only once the caller is gone:
++             * a disc's menus then hang for seconds between pages, until libbluray's
++             * timeouts kill the caller. */
++            if (method.getReturnType() == Void.TYPE && remoteMethod.callerContext.isDestroying()) {
++                remoteThread.setDaemon(false);
++                remoteThread.start();
++                return null;
++            }
++
+             remoteMethod.callerContext.addIxcThread(remoteThread);
+             remoteThread.setDaemon(false);
+             remoteThread.start();

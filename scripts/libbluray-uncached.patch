@@ -1,0 +1,190 @@
+--- a/src/file/file_win32.c
++++ b/src/file/file_win32.c
+@@ -34,6 +34,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <inttypes.h>
++#include <string.h>
+ 
+ #include <windows.h>
+ 
+@@ -103,6 +104,167 @@
+     return 0;
+ }
+ 
++/*
++ * Files opened for reading are read past Windows' file cache (KBluRay, 2026). Through the
++ * cache, parts of a disc played before (a menu's loop, a film's start) come back from
++ * memory: the drive gets no requests, stops the disc on its standby timer (often half
++ * a minute), and the first read past them waits ~3 s for it to spin up, the picture
++ * frozen. Unbuffered, every read reaches the drive, as on a standalone player. That
++ * takes sector-aligned offsets, sizes and memory, so reads go through a buffer.
++ */
++
++#define UNCACHED_ALIGN 4096         /* a multiple of every sector size: 512, 2048, 4096 */
++#define UNCACHED_BUF   (512 * 1024) /* bytes per read from the drive */
++
++typedef struct {
++    HANDLE   handle;
++    uint8_t *buf;     /* UNCACHED_BUF bytes, UNCACHED_ALIGN-aligned */
++    int64_t  buf_pos; /* the file offset of buf[0] */
++    int64_t  buf_len; /* bytes read into buf */
++    int64_t  pos;
++    int64_t  size;
++} UNCACHED;
++
++static void _uncached_close(BD_FILE_H *file)
++{
++    if (file) {
++        UNCACHED *u = (UNCACHED *)file->internal;
++
++        CloseHandle(u->handle);
++        _aligned_free(u->buf);
++        X_FREE(u);
++
++        BD_DEBUG(DBG_FILE, "Closed WIN32 file (%p)\n", (void*)file);
++
++        X_FREE(file);
++    }
++}
++
++static int64_t _uncached_seek(BD_FILE_H *file, int64_t offset, int32_t origin)
++{
++    UNCACHED *u = (UNCACHED *)file->internal;
++    int64_t pos;
++
++    switch (origin) {
++        case SEEK_SET: pos = offset;           break;
++        case SEEK_CUR: pos = u->pos + offset;  break;
++        case SEEK_END: pos = u->size + offset; break;
++        default:       return -1;
++    }
++    if (pos < 0) {
++        return -1;
++    }
++    u->pos = pos;
++    return 0;
++}
++
++static int64_t _uncached_tell(BD_FILE_H *file)
++{
++    return ((UNCACHED *)file->internal)->pos;
++}
++
++static int64_t _uncached_read(BD_FILE_H *file, uint8_t *buf, int64_t size)
++{
++    UNCACHED *u = (UNCACHED *)file->internal;
++    int64_t done = 0;
++
++    if (size <= 0 || size >= BD_MAX_SSIZE) {
++        BD_DEBUG(DBG_FILE | DBG_CRIT, "Ignoring invalid read of size %" PRId64 " (%p)\n", size, (void*)file);
++        return 0;
++    }
++
++    while (done < size) {
++        int64_t at, n;
++
++        if (u->pos < u->buf_pos || u->pos >= u->buf_pos + u->buf_len) {
++            OVERLAPPED ov = {0};
++            DWORD got = 0;
++
++            u->buf_pos = u->pos & ~(int64_t)(UNCACHED_ALIGN - 1);
++            u->buf_len = 0;
++            ov.Offset     = (DWORD)u->buf_pos;
++            ov.OffsetHigh = (DWORD)(u->buf_pos >> 32);
++            if (!ReadFile(u->handle, u->buf, UNCACHED_BUF, &got, &ov)) {
++                DWORD error = GetLastError();
++                if (error != ERROR_HANDLE_EOF) {
++                    BD_DEBUG(DBG_FILE | DBG_CRIT, "Error reading WIN32 file (%p): %lu\n", (void*)file, error);
++                }
++                break;
++            }
++            u->buf_len = got;
++            if (u->pos >= u->buf_pos + u->buf_len) {
++                break; /* at the end of the file */
++            }
++        }
++
++        at = u->pos - u->buf_pos;
++        n  = u->buf_len - at;
++        if (n > size - done) {
++            n = size - done;
++        }
++        memcpy(buf + done, u->buf + at, (size_t)n);
++        done   += n;
++        u->pos += n;
++    }
++
++    return done;
++}
++
++static int64_t _uncached_write(BD_FILE_H *file, const uint8_t *buf, int64_t size)
++{
++    (void)buf;
++    BD_DEBUG(DBG_FILE | DBG_CRIT, "Ignoring write of size %" PRId64 " to a file opened for reading (%p)\n", size, (void*)file);
++    return 0;
++}
++
++/* Only the clips' streams: what plays is read from them. The small files around them
++ * (playlists, clip info, menus) stay cached: a menu page change re-reads them, and from
++ * the disc each was another seek (close to a second per page in a chapter menu). */
++static int _is_stream(const char *filename)
++{
++    size_t len = strlen(filename);
++    return len > 5 && (!_stricmp(filename + len - 5, ".m2ts") || !_stricmp(filename + len - 5, ".ssif"));
++}
++
++/* NULL if the file can't be opened unbuffered: then it's opened through stdio. */
++static BD_FILE_H *_uncached_open(const wchar_t *wfilename)
++{
++    BD_FILE_H *file;
++    UNCACHED *u;
++    LARGE_INTEGER size;
++    HANDLE handle = CreateFileW(wfilename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
++                                OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
++
++    if (handle == INVALID_HANDLE_VALUE) {
++        return NULL;
++    }
++    file = calloc(1, sizeof(BD_FILE_H));
++    u    = calloc(1, sizeof(UNCACHED));
++    if (u) {
++        u->buf = _aligned_malloc(UNCACHED_BUF, UNCACHED_ALIGN);
++    }
++    if (!file || !u || !u->buf || !GetFileSizeEx(handle, &size)) {
++        if (u) {
++            _aligned_free(u->buf);
++        }
++        X_FREE(u);
++        X_FREE(file);
++        CloseHandle(handle);
++        return NULL;
++    }
++
++    u->handle = handle;
++    u->size   = size.QuadPart;
++
++    file->internal = u;
++    file->close    = _uncached_close;
++    file->seek     = _uncached_seek;
++    file->read     = _uncached_read;
++    file->write    = _uncached_write;
++    file->tell     = _uncached_tell;
++    return file;
++}
++
+ static BD_FILE_H *_file_open(const char* filename, const char *mode)
+ {
+     BD_FILE_H *file;
+@@ -116,6 +278,11 @@
+         return NULL;
+     }
+ 
++    if (!strcmp(mode, "rb") && _is_stream(filename) && (file = _uncached_open(wfilename))) {
++        BD_DEBUG(DBG_FILE, "Opened WIN32 file %s unbuffered (%p)\n", filename, (void*)file);
++        return file;
++    }
++
+     fp = _wfopen(wfilename, wmode);
+     if (!fp) {
+         BD_DEBUG(DBG_FILE, "Error opening file %s\n", filename);

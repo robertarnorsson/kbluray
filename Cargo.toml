@@ -1,0 +1,13 @@
+[package]
+name = "kbluray"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+overflow-checks = true

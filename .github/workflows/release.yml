@@ -1,0 +1,55 @@
+# A release from source, as scripts\build-release.cmd makes it: FFmpeg, libbluray and kbdec
+# built from their archives, then the tests, the exe, and both zips. On a version tag
+# (v1.0.0) it also publishes the GitHub release with the zips; a tag with a dash
+# (v1.1.0-beta) makes a pre-release. Run by hand, it only builds.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag against Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)".*/\1/p' Cargo.toml)
+          tag=${GITHUB_REF_NAME#v}
+          [ "${tag%%-*}" = "$version" ] || { echo "The tag $GITHUB_REF_NAME doesn't match Cargo.toml's version $version." >&2; exit 1; }
+      - name: MSYS2 tools
+        run: C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed make nasm diffutils patch
+      - name: Meson and Ninja
+        run: py -m pip install --user meson ninja
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            deps/src/*.tar.*
+            deps/src/freetype2.wrap
+          key: sources-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build the release
+        shell: cmd
+        run: scripts\build-release.cmd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kbluray-release
+          path: dist/*.zip
+      - name: Publish the GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=; [[ $GITHUB_REF_NAME == *-* ]] && pre=--prerelease
+          gh release create "$GITHUB_REF_NAME" dist/*.zip $pre --title "KBluRay ${GITHUB_REF_NAME#v}" --generate-notes

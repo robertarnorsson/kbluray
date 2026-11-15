@@ -1,0 +1,133 @@
+--- a/src/libbluray/bluray.c
++++ b/src/libbluray/bluray.c
+@@ -131,6 +131,10 @@
+     /* mark tracking */
+     uint64_t       next_mark_pos;
+     int            next_mark;
++    /* KBluRay, 2026: marks read but not yet on screen, held from BD-J (bd_set_presented_time) */
++    int            bdj_mark_first, bdj_mark_end;
++    uint8_t        bdj_marks_presented;
++    uint8_t        bdj_chapter_held;   /* the chapter a held mark starts goes with it */
+ 
+     /* player state */
+     BD_REGISTERS   *regs;            /* player registers */
+@@ -1663,10 +1667,33 @@
+  * PlayMark tracking
+  */
+ 
++/* KBluRay, 2026: sends BD-J the held marks up to title_time (45 kHz). */
++static void _bdj_marks_until(BLURAY *bd, uint64_t title_time)
++{
++    while (bd->title && bd->bdj_mark_first < bd->bdj_mark_end &&
++           bd->title->mark_list.mark[bd->bdj_mark_first].title_time <= title_time) {
++        const NAV_MARK *mark = &bd->title->mark_list.mark[bd->bdj_mark_first];
++        _bdj_event(bd, BDJ_EVENT_MARK, bd->bdj_mark_first++);
++        /* BD-J also takes a chapter for its entry mark: it comes after, as it would have */
++        if (mark->mark_type == BD_MARK_ENTRY && !_is_interactive_title(bd)) {
++            unsigned ii, chapter = 0;
++            for (ii = 0; ii < (unsigned)bd->bdj_mark_first; ii++) {
++                chapter += bd->title->mark_list.mark[ii].mark_type == BD_MARK_ENTRY;
++            }
++            _bdj_event(bd, BDJ_EVENT_CHAPTER, chapter);
++        }
++    }
++    if (!bd->title || bd->bdj_mark_first >= bd->bdj_mark_end) {
++        bd->bdj_mark_first = bd->bdj_mark_end = 0;
++    }
++}
++
+ static void _find_next_playmark(BLURAY *bd)
+ {
+     unsigned ii;
+ 
++    _bdj_marks_until(bd, UINT64_MAX); /* a jump: what was held goes now, as it would have */
++
+     bd->next_mark = -1;
+     bd->next_mark_pos = (uint64_t)-1;
+     for (ii = 0; ii < bd->title->mark_list.count; ii++) {
+@@ -1688,7 +1715,15 @@
+         BD_DEBUG(DBG_BLURAY, "PlayMark %d reached (%" PRIu64 ")\n", bd->next_mark, bd->next_mark_pos);
+ 
+         _queue_event(bd, BD_EVENT_PLAYMARK, bd->next_mark);
+-        _bdj_event(bd, BDJ_EVENT_MARK, bd->next_mark);
++        if (bd->bdj_marks_presented) {
++            /* KBluRay, 2026: the read runs ahead of the picture; menus time their graphics by marks */
++            if (bd->bdj_mark_first == bd->bdj_mark_end) {
++                bd->bdj_mark_first = bd->next_mark;
++            }
++            bd->bdj_mark_end = bd->next_mark + 1;
++        } else {
++            _bdj_event(bd, BDJ_EVENT_MARK, bd->next_mark);
++        }
+ 
+         /* update next mark */
+         bd->next_mark++;
+@@ -1702,7 +1737,9 @@
+     };
+ 
+     /* chapter tracking */
++    bd->bdj_chapter_held = bd->bdj_marks_presented;
+     _update_chapter_psr(bd);
++    bd->bdj_chapter_held = 0;
+ }
+ 
+ /*
+@@ -2469,6 +2506,8 @@
+         }
+     }
+ 
++    _bdj_marks_until(bd, UINT64_MAX); /* KBluRay, 2026: held marks go before the playlist */
++
+     _close_m2ts(&bd->st0);
+     _close_preload(&bd->st_ig);
+     _close_preload(&bd->st_textst);
+@@ -3429,7 +3468,9 @@
+             break;
+ 
+         case PSR_CHAPTER:
+-            _bdj_event  (bd, BDJ_EVENT_CHAPTER, ev->new_val);
++            if (!bd->bdj_chapter_held) {
++                _bdj_event  (bd, BDJ_EVENT_CHAPTER, ev->new_val);
++            }
+             if (ev->new_val != 0xffff) {
+                 _queue_event(bd, BD_EVENT_CHAPTER,  ev->new_val);
+             }
+@@ -3914,6 +3955,7 @@
+ 
+     if (bd->title_type == title_bdj) {
+         if (bd->end_of_playlist == 1) {
++            _bdj_marks_until(bd, UINT64_MAX); /* KBluRay, 2026: held marks come first */
+             _bdj_event(bd, BDJ_EVENT_END_OF_PLAYLIST, bd_psr_read(bd->regs, PSR_PLAYLIST));
+             bd->end_of_playlist |= 2;
+         }
+@@ -3985,6 +4027,15 @@
+     bd_mutex_unlock(&bd->mutex);
+ }
+ 
++/* KBluRay, 2026 */
++void bd_set_presented_time(BLURAY *bd, uint64_t tick)
++{
++    bd_mutex_lock(&bd->mutex);
++    bd->bdj_marks_presented = 1;
++    _bdj_marks_until(bd, tick / 2);
++    bd_mutex_unlock(&bd->mutex);
++}
++
+ static int _get_rate_uo_index(BLURAY *bd, uint32_t rate, bd_uo_mask_index_e *uo_index)
+ {
+     if (BLURAY_RATE_PAUSED == rate) {
+--- a/src/libbluray/bluray.h
++++ b/src/libbluray/bluray.h
+@@ -1128,6 +1128,12 @@
+ BD_PUBLIC void bd_set_scr(BLURAY *bd, int64_t pts);
+ 
+ /**
++ *  KBluRay, 2026: where the picture on screen is in the title (1/90000 s). Once called, BD-J
++ *  hears of each playlist mark when the picture reaches it rather than when it is read.
++ */
++BD_PUBLIC void bd_set_presented_time(BLURAY *bd, uint64_t tick);
++
++/**
+  *
+  *  Set current playback rate.
+  *

@@ -1,0 +1,153 @@
+--- a/src/libbluray/bluray.h
++++ b/src/libbluray/bluray.h
+@@ -751,6 +751,7 @@
+ 
+     BLURAY_PLAYER_SETTING_DECODE_PG            = 0x100, /**< Enable/disable PG (subtitle) decoder. Integer. Default: disabled. */
+     BLURAY_PLAYER_SETTING_PERSISTENT_STORAGE   = 0x101, /**< Enable/disable BD-J persistent storage. Integer. Default: enabled. */
++    BLURAY_PLAYER_SETTING_REGION_FREE          = 0x1f0, /**< KBluRay, 2026: a disc's first HDMV region check gets the region it asks for. Integer. Default: off. */
+     BLURAY_PLAYER_SETTING_UO_RESTRICTION_LEVEL = 0x102, /**< Set User Operations (UO) restriction mask enforcement level. bd_player_setting_uo_restriction_level value. Default: BLURAY_PLAYER_SETTING_UO_RESTRICTION_RELAXED. */
+ 
+     BLURAY_PLAYER_PERSISTENT_ROOT              = 0x200, /**< Root path to the BD_J persistent storage location. String. */
+--- a/src/libbluray/register.h
++++ b/src/libbluray/register.h
+@@ -178,6 +178,10 @@
+  */
+ BD_PRIVATE int bd_psr_setting_write(BD_REGISTERS *, unsigned int reg, uint32_t val);
+ 
++/* KBluRay, 2026: region-free (BLURAY_PLAYER_SETTING_REGION_FREE), until the disc's first region check */
++BD_PRIVATE void bd_psr_set_region_free(BD_REGISTERS *, int on);
++BD_PRIVATE int  bd_psr_region_free(BD_REGISTERS *);
++
+ /**
+  *
+  *  Lock PSRs for atomic read-modify-write operation
+--- a/src/libbluray/register.c
++++ b/src/libbluray/register.c
+@@ -168,6 +168,8 @@
+     uint32_t     psr[BD_PSR_COUNT];
+     uint32_t     gpr[BD_GPR_COUNT];
+ 
++    int          region_free; /* KBluRay, 2026: see bd_psr_set_region_free() */
++
+     /* callbacks */
+     unsigned     num_cb;
+     PSR_CB_DATA *cb;
+@@ -447,6 +449,16 @@
+     return 0;
+ }
+ 
++void bd_psr_set_region_free(BD_REGISTERS *p, int on)
++{
++    p->region_free = on;
++}
++
++int bd_psr_region_free(BD_REGISTERS *p)
++{
++    return p->region_free;
++}
++
+ int bd_psr_write(BD_REGISTERS *p, unsigned int reg, uint32_t val)
+ {
+     if ((reg == 13) ||
+--- a/src/libbluray/bluray.c
++++ b/src/libbluray/bluray.c
+@@ -3083,6 +3083,11 @@
+         return 1;
+     }
+ 
++    if (idx == BLURAY_PLAYER_SETTING_REGION_FREE) {
++        bd_psr_set_region_free(bd->regs, !!value);
++        return 1;
++    }
++
+     if (idx == BLURAY_PLAYER_SETTING_UO_RESTRICTION_LEVEL) {
+         if (BLURAY_PLAYER_SETTING_UO_RESTRICTION_COMPLIANT < value) {
+             BD_DEBUG(DBG_BLURAY | DBG_CRIT, "Invalid UO restriction level\n");
+--- a/src/libbluray/hdmv/hdmv_vm.c
++++ b/src/libbluray/hdmv/hdmv_vm.c
+@@ -1059,6 +1059,65 @@
+  * _hdmv_step()
+  *  - execute next instruction from current program
+  */
++/*
++ * KBluRay, 2026: region-free. A compare of PSR20 (the region) with a number is the disc
++ * checking which region the player is; the first one sets PSR20 to the first region
++ * the number names (1 A, 2 B, 4 C), so it and the later checks pass. Some discs copy
++ * PSR20 to a GPR first (and mask it) and compare that: the copy looks ahead in its
++ * object for the GPR's first compare with a number and sets PSR20 from it.
++ */
++
++/* Whether cmd compares register reg with a number; the number in *imm. */
++static int _region_cmp(const MOBJ_CMD *cmd, uint32_t reg, uint32_t *imm)
++{
++    const HDMV_INSN *insn = &cmd->insn;
++
++    if (insn->grp != INSN_GROUP_CMP) {
++        return 0;
++    }
++    if (!insn->imm_op1 && cmd->dst == reg && insn->imm_op2) {
++        *imm = cmd->src;
++        return 1;
++    }
++    if (!insn->imm_op2 && cmd->src == reg && insn->imm_op1) {
++        *imm = cmd->dst;
++        return 1;
++    }
++    return 0;
++}
++
++static void _region_free(HDMV_VM *p, MOBJ_CMD *cmd, uint32_t *dst, uint32_t *src)
++{
++    HDMV_INSN *insn = &cmd->insn;
++    uint32_t   imm;
++    unsigned   i;
++
++    if (_region_cmp(cmd, PSR_FLAG | PSR_REGION, &imm)) {
++    } else if (insn->grp == INSN_GROUP_SET && insn->sub_grp == SET_SET && insn->set_opt == INSN_MOVE &&
++               !insn->imm_op1 && !(cmd->dst & PSR_FLAG) && !insn->imm_op2 && cmd->src == (PSR_FLAG | PSR_REGION)) {
++        for (i = p->pc + 1; i < p->object->num_cmds; i++) {
++            if (_region_cmp(&p->object->cmds[i], cmd->dst, &imm)) {
++                break;
++            }
++        }
++        if (i >= p->object->num_cmds) {
++            return;
++        }
++    } else {
++        return;
++    }
++    imm &= 7;
++    if (!imm) {
++        return;
++    }
++    imm &= -imm;
++
++    BD_DEBUG(DBG_HDMV | DBG_CRIT, "region-free: the disc checks for region %c\n", imm == 1 ? 'A' : imm == 2 ? 'B' : 'C');
++    bd_psr_set_region_free(p->regs, 0);
++    bd_psr_setting_write(p->regs, PSR_REGION, imm);
++    _fetch_operands(p, cmd, dst, src);
++}
++
+ static int _hdmv_step(HDMV_VM *p)
+ {
+     MOBJ_CMD  *cmd  = &p->object->cmds[p->pc];
+@@ -1133,6 +1192,9 @@
+             if (insn->op_cnt < 2) {
+                 BD_DEBUG(DBG_HDMV|DBG_CRIT, "missing operand in BRANCH/JUMP opcode 0x%08x\n", *(uint32_t*)insn);
+             }
++            if (bd_psr_region_free(p->regs)) {
++                _region_free(p, cmd, &dst, &src);
++            }
+             switch (insn->cmp_opt) {
+                 case INSN_BC: p->pc += !!(src & ~dst); break;
+                 case INSN_EQ: p->pc += !(dst == src); break;
+@@ -1149,6 +1211,9 @@
+             break; /* INSN_GROUP_CMP */
+ 
+         case INSN_GROUP_SET:
++            if (bd_psr_region_free(p->regs)) {
++                _region_free(p, cmd, &dst, &src);
++            }
+             switch (insn->sub_grp) {
+                 case SET_SET: {
+                     uint32_t src0 = src;
