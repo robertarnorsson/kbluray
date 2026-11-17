@@ -21,6 +21,7 @@ if exist "%OUT%-windows-x64.zip" del "%OUT%-windows-x64.zip"
 mkdir "%OUT%\licenses" || exit /b 1
 copy /y target\release\kbluray.exe "%OUT%\" >nul || exit /b 1
 copy /y README.md "%OUT%\" >nul || exit /b 1
+copy /y CHANGELOG.md "%OUT%\" >nul || exit /b 1
 copy /y docs\kbluray.html "%OUT%\" >nul || exit /b 1
 copy /y LICENSE "%OUT%\" >nul || exit /b 1
 copy /y licenses\* "%OUT%\licenses\" >nul || exit /b 1

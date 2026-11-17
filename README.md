@@ -53,7 +53,8 @@ KBluRay doesn't come with one. Without one, the window says the disc is encrypte
 The log's `[AACS]` line says which library was used.
 
 The full manual, with every setting, key and fix for common problems, is
-`kbluray.html` in the zip ([docs/kbluray.html](docs/kbluray.html) here).
+`kbluray.html` in the zip ([docs/kbluray.html](docs/kbluray.html) here). What each
+release fixed or added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Keys
 
@@ -145,7 +146,7 @@ built with, and why.
 `scripts\build-release.cmd` makes a release from scratch, with the same tools: it
 unpacks the sources again (so only our patches are on them), builds every library,
 runs the tests and builds the exe. It packs `dist\KBluRay-<version>-windows-x64.zip`
-(the exe, this README, the manual, the licences) and
+(the exe, this README, the changelog, the manual, the licences) and
 `dist\KBluRay-<version>-source.zip` (the libraries' source archives and the
 committed repository, which the LGPL asks to publish alongside). Commit first. The
 rebuilt libraries differ from the checked-in ones only in their build timestamps.

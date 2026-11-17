@@ -162,6 +162,12 @@ fn shown_time(shown_us: Option<i64>, read: Option<(i64, u64)>) -> Option<u64> {
     Some(title.saturating_add_signed((shown - us) * 9 / 100))
 }
 
+/// Where a skip counts from: the picture on screen, or, while that's still from before the
+/// last skip (pressed faster than pictures come), that skip's target in the same playlist.
+fn skip_from(shown: Option<u64>, skipped_to: Option<(u32, u64)>, playlist: u32) -> Option<u64> {
+    shown.or(skipped_to.filter(|&(n, _)| n == playlist).map(|(_, at)| at))
+}
+
 /// "0:31:12 / 2:49:03" from 90 kHz ticks; without the total if it's unknown.
 fn position_text(ticks: u64, total: u64) -> String {
     let hms = |t: u64| {
@@ -232,6 +238,7 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
             let mut playing = Playing::default();
             let mut read_at = None::<(i64, u64)>; // see shown_time
             let mut read_playlist = None::<u32>; // the playlist read_at is in
+            let mut skipped_to = None::<(u32, u64)>; // the last skip's target, in its playlist (see Feeder::skip)
             let last_picture = Cell::new(i64::MAX); // what set_scr last reported
             let skipping = Cell::new(false);
             let switching = Cell::new(false); // the user is picking an audio track
@@ -328,18 +335,21 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                             continue;
                         }
                         Input::Skip(seconds, shown) => {
-                            let at = shown_time(shown, read_at).unwrap_or_else(|| disc.tell_time());
-                            disc.seek_time(at.saturating_add_signed(seconds * 90_000));
+                            let at = skip_from(shown_time(shown, read_at), skipped_to, playing.number).unwrap_or_else(|| disc.tell_time());
+                            let to = at.saturating_add_signed(seconds * 90_000);
+                            disc.seek_time(to);
+                            skipped_to = Some((playing.number, to));
                             Report::Position(None)
                         }
                         Input::Chapter(..) if playing.playlist.chapters.is_empty() => Report::Position(None), // nothing to jump to: where it is
                         Input::Chapter(step, shown) => {
-                            let at = shown_time(shown, read_at).unwrap_or_else(|| disc.tell_time());
+                            let at = skip_from(shown_time(shown, read_at), skipped_to, playing.number).unwrap_or_else(|| disc.tell_time());
                             let starts = &playing.playlist.chapters;
                             let current = starts.iter().rposition(|&start| start <= at).unwrap_or(0);
                             let chapter = current.saturating_add_signed(step as isize).min(starts.len().saturating_sub(1));
                             if chapter != current || step < 0 {
                                 disc.seek_chapter(chapter as u32); // back from the first: its start
+                                skipped_to = Some((playing.number, starts[chapter]));
                             }
                             Report::Position(Some(chapter as u32))
                         }
@@ -775,5 +785,12 @@ mod tests {
     fn positions_read_as_clock_times() {
         assert_eq!(position_text(90_000 * 3723, 90_000 * 10143), "1:02:03 / 2:49:03");
         assert_eq!(position_text(90_000 * 59, 0), "0:00:59");
+    }
+
+    #[test]
+    fn fast_skips_count_from_the_last_skip() {
+        assert_eq!(skip_from(Some(500), Some((1, 900)), 1), Some(500), "a picture after the skip");
+        assert_eq!(skip_from(None, Some((1, 900)), 1), Some(900), "none yet: the last target");
+        assert_eq!(skip_from(None, Some((1, 900)), 2), None, "another playlist's target doesn't count");
     }
 }

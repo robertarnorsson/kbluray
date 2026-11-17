@@ -660,13 +660,13 @@ fn play(renderer: &mut Renderer, events: &Receiver<Event>, decoder: &Decoder, fe
                     }
                     Some(back @ (Action::SkipBack | Action::SkipForward)) => {
                         let seconds = keys::value(vk, overlay.menu_shown()).map_or(config::get().skip_seconds, i64::from);
-                        feeder.skip(if back == Action::SkipBack { -seconds } else { seconds }, current.as_ref().and_then(|f| f.pts_us));
+                        feeder.skip(if back == Action::SkipBack { -seconds } else { seconds }, shown_after_skip(&current, decoder));
                         if paused {
                             paused_skip.get_or_insert(decoder.generation.load(Relaxed));
                         }
                     }
                     Some(prev @ (Action::PrevChapter | Action::NextChapter)) => {
-                        feeder.chapter(if prev == Action::PrevChapter { -1 } else { 1 }, current.as_ref().and_then(|f| f.pts_us));
+                        feeder.chapter(if prev == Action::PrevChapter { -1 } else { 1 }, shown_after_skip(&current, decoder));
                         if paused {
                             paused_skip.get_or_insert(decoder.generation.load(Relaxed));
                         }
@@ -972,6 +972,12 @@ fn play(renderer: &mut Renderer, events: &Receiver<Event>, decoder: &Decoder, fe
 }
 
 /// An action's Blu-ray remote key, for those the disc gets.
+/// The picture on screen for a skip or chapter key, unless it's from before the last skip
+/// (the feeder then counts from that skip's target, see feeder::skip_from).
+fn shown_after_skip(current: &Option<Frame>, decoder: &Decoder) -> Option<i64> {
+    current.as_ref().filter(|f| f.generation == decoder.generation.load(Relaxed)).and_then(|f| f.pts_us)
+}
+
 fn disc_key(action: Action) -> Option<u32> {
     Some(match action {
         Action::MenuUp => KEY_UP,
