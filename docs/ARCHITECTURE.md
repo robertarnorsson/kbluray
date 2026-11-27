@@ -488,7 +488,7 @@ the exe needs nothing beyond Windows:
   waited minutes); a disc app listed as "present" isn't started until another app starts
   it (a launcher that checks it's not loaded yet left a black screen); and a JAR whose
   signature Java can't verify is used unsigned (else the menu showed only its
-  background). Then four of our own
+  background). Then five of our own
   changes to its C source: the clips' streams are read unbuffered
   (`scripts/libbluray-uncached.patch`); a region-free setting, where the first HDMV
   compare of PSR20 with a number (or, when PSR20 is first moved into a GPR, that
@@ -499,7 +499,11 @@ the exe needs nothing beyond Windows:
   playlist mark (and an entry mark's chapter) when the picture on screen reaches
   it, which the feeder reports through `bd_set_presented_time`, not when the read
   does, seconds earlier (`scripts/libbluray-marks.patch`; Iron Man's Hall of Armor
-  drew its selection over the intro). Its BD-J Java gets a missing `break` in
+  drew its selection over the intro); and a stream unit with its copy permission bits
+  clear skips the AACS library, as libaacs skips it itself
+  (`scripts/libbluray-clear-units.patch`; libmmbd garbled The Odyssey's clear BD-J
+  menu clips, writing past each unit over libbluray's state, and the player
+  crashed). Its BD-J Java gets a missing `break` in
   `StreamInfo.getVideoSize()` (a sed line in `build-deps.sh`); calls into a disc app
   being destroyed no longer wait for it (`scripts/libbluray-bdj.patch`), which
   deadlocked two apps for seconds at a title change; and

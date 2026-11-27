@@ -130,7 +130,9 @@ The native libraries are prebuilt static libraries, checked in under `native/win
 and linked into the exe by `build.rs`: FFmpeg (trimmed), libbluray with FreeType and
 libudfread, `kbdec` (our C layer over FFmpeg), and libbluray's two BD-J jars, which
 the exe carries and unpacks for Java. To rebuild them, close the player and run
-`scripts\build-deps.cmd` (or `build-deps.cmd libbluray`, `kbdec` or `bdj` for one).
+`scripts\build-deps.cmd` (or `build-deps.cmd libbluray`, `kbdec` or `bdj` for one;
+`kbdec` needs one full run first, for FFmpeg's headers). `build-deps.cmd sources` only
+downloads and unpacks the sources into `deps\`, as the builds expect them.
 It needs:
 
 - Visual Studio's C++ build tools (MSVC),

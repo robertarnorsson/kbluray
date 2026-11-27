@@ -2,13 +2,18 @@
 # Builds trimmed FFmpeg, patched libbluray (with FreeType and its BD-J jars) and kbdec
 # with MSVC into native/windows as static libraries, linked into the exe (build.rs), the C
 # runtime linked statically. Run via build-deps.cmd.
-# Usage: build-deps.sh [all|libbluray|kbdec|bdj]   (default all; the others reuse the installed FFmpeg)
+# Usage: build-deps.sh [all|sources|libbluray|kbdec|bdj]
+#   all (default)  every library, and native/windows made anew from them
+#   sources        only the sources in deps/src, downloaded and unpacked as the builds expect
+#   libbluray, bdj that one; native/windows gets only its own files anew
+#   kbdec          likewise; it needs FFmpeg's headers, from a run of `all`
 set -euo pipefail
 
 FFMPEG=ffmpeg-9.0.2
 LIBBLURAY=libbluray-1.5.1
 UDFREAD=139a2194525f2745b98a98e4d8fa627d07440176 # the libudfread commit libbluray pins
 ONLY=${1:-all}
+case $ONLY in all|sources|libbluray|kbdec|bdj) ;; *) echo "Usage: build-deps.sh [all|sources|libbluray|kbdec|bdj]" >&2; exit 1;; esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/deps/src
@@ -58,6 +63,10 @@ cd "$SRC"
 # Upstream fixes made after 1.5.1 (each named in the patch), before ours.
 grep -q out_hit $LIBBLURAY/src/libbluray/bluray.c || patch -p1 -d $LIBBLURAY < "$ROOT/scripts/libbluray-upstream.patch"
 grep -q out_hit $LIBBLURAY/src/libbluray/bluray.c
+if [ "$ONLY" = sources ]; then
+    echo "Sources ready in $(cygpath -w "$SRC")"
+    exit 0
+fi
 
 if [ "$ONLY" = all ]; then
     echo "=== FFmpeg"
@@ -96,6 +105,9 @@ if [ "$ONLY" = all ] || [ "$ONLY" = libbluray ]; then
     # BD-J hears of a playlist mark when the picture reaches it, not when the read does.
     grep -q bd_set_presented_time $LIBBLURAY/src/libbluray/bluray.h || patch -p1 -d $LIBBLURAY < "$ROOT/scripts/libbluray-marks.patch"
     grep -q bd_set_presented_time $LIBBLURAY/src/libbluray/bluray.h
+    # A unit with its copy permission bits clear skips the AACS library, as libaacs skips it.
+    grep -q 'copy permission bits clear' $LIBBLURAY/src/libbluray/disc/dec.c || patch -p1 -d $LIBBLURAY < "$ROOT/scripts/libbluray-clear-units.patch"
+    grep -q 'copy permission bits clear' $LIBBLURAY/src/libbluray/disc/dec.c
     # With LIBAACS_PATH set (KBluRay always sets it), that AACS library or none: no
     # other found by name next to the exe or in System32.
     AACS_C=$LIBBLURAY/src/libbluray/disc/aacs.c
@@ -121,6 +133,8 @@ fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = kbdec ]; then
     echo "=== kbdec"
+    [ -f "$PREFIX/include/libavcodec/avcodec.h" ] ||
+        { echo "kbdec needs FFmpeg's headers in deps/install: run build-deps.cmd all once." >&2; exit 1; }
     mkdir -p build-kbdec
     # The paths are already Windows-style; stop MSYS2 rewriting `-FoD:/...` as a path list.
     MSYS2_ARG_CONV_EXCL='*' cl -nologo -c -O2 -MT -W3 -I"$(cygpath -m "$PREFIX/include")" "$(cygpath -m "$ROOT/kbdec/kbdec.c")"         -Fo"$(cygpath -m "$SRC/build-kbdec/kbdec.obj")"
@@ -171,10 +185,21 @@ if [ "$ONLY" = all ] || [ "$ONLY" = bdj ]; then
 fi
 
 echo "=== native/windows"
-rm -f "$NATIVE"/*
-# The static libraries under the names the linker looks for (build.rs), and the jars.
-for lib in avcodec avformat avfilter avutil swresample kbdec; do cp "$PREFIX/lib/$lib.lib" "$NATIVE/"; done
-cp "$PREFIX/lib/libbluray.a" "$NATIVE/bluray.lib"
-cp "$PREFIX/lib/libfreetype.a" "$NATIVE/freetype.lib"
-if ls "$PREFIX"/share/java/*.jar >/dev/null 2>&1; then cp "$PREFIX"/share/java/*.jar "$NATIVE"/; fi
+# The static libraries under the names the linker looks for (build.rs), and the jars: all
+# of them anew, or only what this run built (the rest stay as committed).
+if [ "$ONLY" = all ]; then
+    rm -f "$NATIVE"/*
+    for lib in avcodec avformat avfilter avutil swresample; do cp "$PREFIX/lib/$lib.lib" "$NATIVE/"; done
+fi
+if [ "$ONLY" = all ] || [ "$ONLY" = kbdec ]; then
+    cp "$PREFIX/lib/kbdec.lib" "$NATIVE/"
+fi
+if [ "$ONLY" = all ] || [ "$ONLY" = libbluray ]; then
+    cp "$PREFIX/lib/libbluray.a" "$NATIVE/bluray.lib"
+    cp "$PREFIX/lib/libfreetype.a" "$NATIVE/freetype.lib"
+fi
+if [ "$ONLY" = all ] || [ "$ONLY" = bdj ]; then
+    rm -f "$NATIVE"/libbluray-*.jar
+    cp "$PREFIX"/share/java/*.jar "$NATIVE"/
+fi
 ls -la "$NATIVE"

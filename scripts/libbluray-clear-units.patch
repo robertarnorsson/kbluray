@@ -1,0 +1,15 @@
+--- a/src/libbluray/disc/dec.c
++++ b/src/libbluray/disc/dec.c
+@@ -65,7 +65,11 @@
+         return result;
+     }
+ 
+-    if (st->aacs) {
++    /* KBluRay, 2026: a unit with its copy permission bits clear isn't encrypted: it
++     * skips the AACS library, as libaacs skips it itself. libmmbd 1.8.0 didn't, and
++     * garbled every unit of The Odyssey's clear BD-J menu clips (writing 59,646 bytes
++     * past each, too, over libbluray's state: the player crashed). */
++    if (st->aacs && (buf[0] & 0xc0)) {
+         if (bdpriv_aacs_decrypt_unit(st->aacs, buf)) {
+             /* failure is detected from TP header */
+         }

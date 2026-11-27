@@ -2,6 +2,22 @@
 
 What changed in each release, with its date: the problem, then the fix. Newest first.
 
+## 1.0.2 (2026-11-27)
+
+### Fixed
+
+- **Some discs closed the player at their menu**
+  - **Problem:** on discs whose menu clips aren't encrypted, as on The Odyssey, some
+    AACS libraries garbled those clips and overwrote the player's memory: the menu's
+    loading screen, then the player closed without a message.
+  - **Fix:** parts of a clip that aren't encrypted no longer go through the AACS
+    library at all.
+
+### Changed
+
+- **`build-deps.cmd sources`** downloads and unpacks the libraries' sources into
+  `deps\` without building, and a build of one library replaces only its own files.
+
 ## 1.0.1 (2026-11-18)
 
 ### Fixed

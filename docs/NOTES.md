@@ -172,6 +172,28 @@ changing the parts involved.
   disc, `04/xx` becoming ready, `06/28` disc just changed. After our stop it says
   `04/02` (needs a start); reads start it again, so that counts as ready.
 
+**The Odyssey (Blu-ray, BD-J menus, AACS through libmmbd)**
+- The menu's loading screen, then the player closed with no message, every time; with
+  `menus=no` the film played fine. Windows logged an access violation in
+  `bd_mutex_lock`, then heap corruption (0xc0000374), then a crash inside Java: the
+  damage was done earlier, by something else.
+- With page heap on for `kbluray.exe` (GlobalFlag `0x02000000`, PageHeapFlags `0x3`
+  under Image File Execution Options), the bad write itself stopped the player:
+  `bd_read_ext`, libbluray handing a unit to libmmbd, and libmmbd copying past it.
+  The unit is `int_buf`, inside the `BLURAY` struct, so the write ran over the
+  fields behind it, the event queue among them.
+- Measured with a buffer of its own and a filled room behind it: libmmbd wrote
+  59,646 bytes past each unit that came back with packets out of sync (`READ_ERROR`),
+  and asking again never helped. Those units were all clear: copy permission bits 0,
+  every packet in sync before the library touched them. libaacs leaves such a unit
+  alone; libmmbd decrypted it anyway, into garbage. The menu clips are clear, the
+  film isn't, so only the menu broke.
+- `scripts/libbluray-clear-units.patch` hands the library only units with those bits
+  set. The menu's intro then played at 24 fps with no read errors.
+- Still open: the Top Menu after the intro (playlist 149) stays black. The menu app's
+  player is null when its prefetch timer fires (`NullPointerException` in its own
+  code) after the title change from title 6, where the app already ran.
+
 **Iron Man (Blu-ray, BD-J menus), played from a folder on an SSD**
 - From an SSD, reading runs seconds ahead of the picture in a few milliseconds, where
   a disc's seeks used to cover for the timing. Dropped frames and rushed menus

@@ -33,6 +33,8 @@ Portions of this software are copyright © 2026 The FreeType Project
     again, twice at most.
   - `scripts/libbluray-marks.patch`: disc apps hear of a playlist mark when the
     picture on screen reaches it, not when it's read.
+  - `scripts/libbluray-clear-units.patch`: a stream unit with its copy permission bits
+    clear isn't handed to the AACS library, as libaacs itself skips it.
   - In `build-deps.sh`, a missing `break` is added to `StreamInfo.getVideoSize()`
     in the BD-J Java, so UHD video reports its size, and `Libbluray.java` sets
     `bluray.network.connected` to `NO`, so disc apps get no network (no BD-Live).

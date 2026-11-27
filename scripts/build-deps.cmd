@@ -1,6 +1,6 @@
 @echo off
 rem Builds the trimmed FFmpeg, libbluray and kbdec as static libraries into native\windows (see build-deps.sh).
-rem Usage: build-deps.cmd [all^|libbluray^|kbdec^|bdj]   (the others rebuild only that one)
+rem Usage: build-deps.cmd [all^|sources^|libbluray^|kbdec^|bdj]   (sources: only download and unpack into deps\src; the others rebuild only that one)
 rem Needs: Visual Studio C++ build tools, MSYS2 in C:\msys64 with make, nasm and
 rem diffutils, and meson + ninja from pip (py -m pip install --user meson ninja).
 setlocal
