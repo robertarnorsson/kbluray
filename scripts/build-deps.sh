@@ -113,6 +113,9 @@ if [ "$ONLY" = all ] || [ "$ONLY" = libbluray ]; then
     AACS_C=$LIBBLURAY/src/libbluray/disc/aacs.c
     grep -q 'that library or none' "$AACS_C" || sed -i 's|^\( *\)if (libaacs\[ii\]) {|\1if (ii > 0 \&\& libaacs[0]) break; /* KBluRay, 2026: LIBAACS_PATH set: that library or none */\n&|' "$AACS_C"
     grep -q 'that library or none' "$AACS_C"
+    # A BD+ disc asks for libmmbd's slot (BD+ through libmmbd): LIBAACS_PATH is still tried.
+    grep -q 'BD+ asks for libmmbd' "$AACS_C" || sed -i 's|^\( *\)for (ii = \*impl_id;|\1if (libaacs[0] \&\& *impl_id == IMPL_LIBMMBD) *impl_id = IMPL_USER; /* KBluRay, 2026: BD+ asks for libmmbd; LIBAACS_PATH is the one */\n&|' "$AACS_C"
+    grep -q 'BD+ asks for libmmbd' "$AACS_C"
     # FreeType, for BD-J menus' fonts, linked into bluray-4.dll; its archive kept with the others.
     [ -f $LIBBLURAY/contrib/freetype2.wrap ] || cp freetype2.wrap $LIBBLURAY/contrib/ 2>/dev/null ||
         (cd $LIBBLURAY && meson wrap install freetype2)

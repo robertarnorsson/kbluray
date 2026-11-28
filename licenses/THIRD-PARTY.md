@@ -39,9 +39,10 @@ Portions of this software are copyright © 2026 The FreeType Project
     in the BD-J Java, so UHD video reports its size, and `Libbluray.java` sets
     `bluray.network.connected` to `NO`, so disc apps get no network (no BD-Live).
   - In `build-deps.sh`, with `LIBAACS_PATH` set, `aacs.c` loads only that AACS
-    library, not another one found by name.
+    library, not another one found by name, also when a BD+ disc asks for libmmbd.
   - `scripts/libbluray-bdj.patch` (BD-J Java): calls between disc apps no longer
-    deadlock when one is shut down, and drawing to a hidden menu is logged as info.
+    deadlock when one is shut down (and still end before the next title's apps
+    start), and drawing to a hidden menu is logged as info.
   - `scripts/libbluray-rate.patch` (BD-J Java): the disc's media clock stops while
     paused and goes on from where it is when the rate changes.
 - **kbdec** is KBluRay's own C code (`kbdec/kbdec.c`) over FFmpeg.

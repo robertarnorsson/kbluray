@@ -2,6 +2,30 @@
 
 What changed in each release, with its date: the problem, then the fix. Newest first.
 
+## 1.0.3 (2026-11-28)
+
+### Fixed
+
+- **Some disc menus stayed black after a title change**
+  - **Problem:** on The Odyssey the top menu after the intro stayed black. The
+    intro's disc app, as it closed, told the menu "title ended" after the next
+    title had already told it "title started", so the menu stopped its new video.
+  - **Fix:** a closing disc app's last messages arrive before the next title's
+    apps start.
+
+- **Discs with BD+ said the AACS library wouldn't load**
+  - **Problem:** on a disc with BD+ as well as AACS, the player stopped at once with
+    "the AACS library found wouldn't load", though it loads for other discs.
+  - **Fix:** the AACS library found is used for these discs too.
+
+- **Some disc menus never came up after the opening logo**
+  - **Problem:** on Deadpool the screen stayed black after the logo. The disc app
+    waits to hear that the logo's last part has started, a single picture held on
+    screen, and the player told it only once that picture was shown, which it
+    never quite was.
+  - **Fix:** when the disc holds still and everything read has been shown, the
+    disc app hears of the rest at once.
+
 ## 1.0.2 (2026-11-27)
 
 ### Fixed

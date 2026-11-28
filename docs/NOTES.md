@@ -70,7 +70,8 @@ changing the parts involved.
   title change that only comes once the first is gone. libbluray's 1 s and 5 s
   timeouts broke it. `scripts/libbluray-bdj.patch` lets a call that returns nothing,
   from an app being destroyed, run without waiting, and ends calls into that app
-  as it's destroyed: now 1.6 s to the menu and ~2 s to close, no timeouts.
+  as it's destroyed: now 1.6 s to the menu and ~2 s to close, no timeouts. Such a
+  call still ends before the next title's apps start (see The Odyssey).
 - Its extras (e.g. "Hi Sally", playlist 312) are 1080p H.264 that names no colours.
   The demuxer kept the HEVC film's (PQ, BT.2020), so they were tone-mapped as HDR;
   kbdec now clears colours on a codec change, as it does the extradata.
@@ -190,9 +191,29 @@ changing the parts involved.
   film isn't, so only the menu broke.
 - `scripts/libbluray-clear-units.patch` hands the library only units with those bits
   set. The menu's intro then played at 24 fps with no read errors.
-- Still open: the Top Menu after the intro (playlist 149) stays black. The menu app's
-  player is null when its prefetch timer fires (`NullPointerException` in its own
-  code) after the title change from title 6, where the app already ran.
+- The Top Menu after the intro (playlist 149) then stayed black: the menu app's
+  player was null when its prefetch timer fired (`NullPointerException` in its own
+  code). At the title change the title-bound app, destroyed, tells the menu app
+  "title ended" over IXC (the menu closes its player), and the new one, started,
+  says "title started" (the menu makes a new player). Our `libbluray-bdj.patch`
+  ran the first call without waiting (see Inglourious Basterds), so it landed after the second
+  and closed the new player. The loader now waits up to 1 s for such calls after it
+  writes the new title, before it starts the new title's apps: the Top Menu plays.
+
+**Deadpool (Blu-ray, BD-J, AACS and BD+ through libmmbd)**
+- Stopped at once: "the AACS library found wouldn't load". With BD+ through libmmbd,
+  libbluray asks for the AACS library from libmmbd's place in its list, and our
+  "LIBAACS_PATH: that library or none" line stopped before trying any. A second
+  line in `build-deps.sh` starts such a request at `LIBAACS_PATH` too.
+- Then a black screen: the startup app (`StartupXlet`, 88888.jar) moves on once it
+  has heard of both marks of playlist 12 (`playlist.autostart.mark.count`). Mark 1
+  is at the start of play item 1, a single frame held as an infinite still, and
+  `libbluray-marks.patch` holds a mark until the picture on screen reaches it. That
+  frame never became the picture on screen (the last one shown was item 0's final
+  frame, one frame short), so the mark waited forever. At a still, with all that was
+  read played and the picture unchanged for 0.5 s, the feeder now lets what's held
+  go. The resume prompt and main menu then come up.
+- 1.0.0 to 1.0.2 stop at the AACS error above, so there's no earlier build to compare.
 
 **Iron Man (Blu-ray, BD-J menus), played from a folder on an SSD**
 - From an SSD, reading runs seconds ahead of the picture in a few milliseconds, where

@@ -28,6 +28,8 @@ const KEY_JUMP_WITHIN: Duration = Duration::from_secs(1);
 const END_MARGIN_US: i64 = 100_000;
 /// ...or until the picture hasn't moved on for this long.
 const END_HOLD_MAX: Duration = Duration::from_secs(5);
+/// At a still, with everything read played, the picture unchanged this long is the last.
+const STILL_SETTLED: Duration = Duration::from_millis(500);
 const EVENT_DISCONTINUITY: u32 = 23;
 const EVENT_SEEK: u32 = 24;
 
@@ -240,6 +242,7 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
             let mut read_playlist = None::<u32>; // the playlist read_at is in
             let mut skipped_to = None::<(u32, u64)>; // the last skip's target, in its playlist (see Feeder::skip)
             let last_picture = Cell::new(i64::MAX); // what set_scr last reported
+            let mut picture_since = Instant::now(); // when the picture on screen last changed
             let skipping = Cell::new(false);
             let switching = Cell::new(false); // the user is picking an audio track
             let key_sent = Cell::new(None::<Instant>); // the last key to the disc, until a jump
@@ -399,7 +402,13 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                 // No video read in this playlist yet (or none in it): its marks aren't held.
                 let picture = overlay.picture_us();
                 let shown = (read_playlist == Some(playing.number)).then(|| shown_time((picture != i64::MAX).then_some(picture), read_at));
-                disc.set_presented_time(shown.map_or(u64::MAX, |at| at.unwrap_or(0)));
+                if last_picture.get() != picture {
+                    picture_since = Instant::now();
+                }
+                // At a still, all read and the picture settled: what's held goes. A one-frame
+                // still item may never be the picture on screen (Deadpool: its mark waited forever).
+                let settled = at_still.get() && queued.load(Relaxed) == 0 && picture_since.elapsed() >= STILL_SETTLED;
+                disc.set_presented_time(if settled { u64::MAX } else { shown.map_or(u64::MAX, |at| at.unwrap_or(0)) });
                 if last_picture.replace(picture) != picture
                     && let Some(pts) = shown.flatten().and_then(|at| playing.playlist.items.iter().find_map(|i| i.pts(at)))
                 {

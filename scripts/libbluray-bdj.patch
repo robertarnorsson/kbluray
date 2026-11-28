@@ -36,6 +36,20 @@ diff -ru a/src/libbluray/bdj/java/org/videolan/BDJAppProxy.java b/src/libbluray/
                  context.getThreadGroup().waitForShutdown(1000, 1 + context.numEventQueueThreads());
  
                  context.exitXlet();
+diff -ru a/src/libbluray/bdj/java/org/videolan/BDJLoader.java b/src/libbluray/bdj/java/org/videolan/BDJLoader.java
+--- a/src/libbluray/bdj/java/org/videolan/BDJLoader.java
++++ b/src/libbluray/bdj/java/org/videolan/BDJLoader.java
+@@ -286,6 +286,10 @@
+                 logger.error("loadN(): autoplaylist failed: " + e + "\n" + Logger.dumpStack(e));
+             }
+ 
++            /* KBluRay, 2026: calls from the old title's Xlets, made as they were destroyed,
++             * end first (see IxcRegistryImpl.waitForUnwaitedCalls). */
++            IxcRegistryImpl.waitForUnwaitedCalls(1000);
++
+             // now run all the xlets
+             for (int i = 0; i < appTable.length; i++) {
+                 int code = appTable[i].getControlCode();
 diff -ru a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java b/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
 --- a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
 +++ b/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
@@ -66,7 +80,7 @@ diff -ru a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java b/src/libblur
 diff -ru a/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java b/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java
 --- a/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java
 +++ b/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java
-@@ -234,6 +234,17 @@
+@@ -234,6 +234,21 @@
  
              Thread remoteThread = new Thread(remoteObj.context.getThreadGroup(), remoteMethod, "Ixc Remote thread " + method);
  
@@ -74,13 +88,50 @@ diff -ru a/src/libbluray/bdj/java/org/videolan/IxcRegistryImpl.java b/src/libblu
 +             * without waiting for it. The callee may wait in it for the title change the
 +             * caller is being destroyed for, which comes only once the caller is gone:
 +             * a disc's menus then hang for seconds between pages, until libbluray's
-+             * timeouts kill the caller. */
++             * timeouts kill the caller. BDJLoader waits for these calls once the title has
++             * changed, before it starts the new title's Xlets (waitForUnwaitedCalls). */
 +            if (method.getReturnType() == Void.TYPE && remoteMethod.callerContext.isDestroying()) {
 +                remoteThread.setDaemon(false);
 +                remoteThread.start();
++                synchronized (unwaitedCalls) {
++                    unwaitedCalls.add(remoteThread);
++                }
 +                return null;
 +            }
 +
              remoteMethod.callerContext.addIxcThread(remoteThread);
              remoteThread.setDaemon(false);
              remoteThread.start();
+@@ -366,6 +381,32 @@
+ 
+     private final HashMap remoteObjects = new HashMap();
+ 
++    /* KBluRay, 2026: the old title's last calls land before the new title's first ones.
++     * The Odyssey's title app tells its menu app "title ended" as it's destroyed (the menu
++     * closes its player) and "title started" when the next title starts it (the menu
++     * makes a new player): run in the other order, the menu's new player was closed. */
++    private static final ArrayList unwaitedCalls = new ArrayList();
++
++    public static void waitForUnwaitedCalls(int timeoutMs) {
++        long end = System.currentTimeMillis() + timeoutMs;
++        while (true) {
++            Thread thread;
++            synchronized (unwaitedCalls) {
++                if (unwaitedCalls.isEmpty()) {
++                    return;
++                }
++                thread = (Thread)unwaitedCalls.remove(0);
++            }
++            try {
++                thread.join(Math.max(1, end - System.currentTimeMillis()));
++            } catch (InterruptedException e) {
++            }
++            if (thread.isAlive()) {
++                logger.info("waitForUnwaitedCalls(): still running: " + thread);
++            }
++        }
++    }
++
+     /*
+      * debug
+      */

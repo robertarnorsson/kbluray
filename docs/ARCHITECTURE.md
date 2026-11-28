@@ -46,7 +46,7 @@ else in its own; a folder a running copy holds stays until a later start.
   libmmbd.dll in System32) and gives libbluray its full path through `LIBAACS_PATH`
   (and `LIBBDPLUS_PATH` for libmmbd, which handles BD+ too), set before libbluray's
   C runtime reads the environment; our build loads that library or none, never
-  another by name. BD-J has no network access, so BD-Live discs never go online (both
+  another by name (a BD+ disc, asking for libmmbd, gets it too). BD-J has no network access, so BD-Live discs never go online (both
   one-line changes in `scripts/build-deps.sh`). Our build reads the disc's files
   unbuffered (`scripts/libbluray-uncached.patch`): through Windows' file cache, replays came
   from memory, the drive idled until it stopped the disc, and the next new read
@@ -499,14 +499,16 @@ the exe needs nothing beyond Windows:
   playlist mark (and an entry mark's chapter) when the picture on screen reaches
   it, which the feeder reports through `bd_set_presented_time`, not when the read
   does, seconds earlier (`scripts/libbluray-marks.patch`; Iron Man's Hall of Armor
-  drew its selection over the intro); and a stream unit with its copy permission bits
+  drew its selection over the intro; at a still, once all that was read has played,
+  the rest go: Deadpool's one-frame still never counted as shown); and a stream unit with its copy permission bits
   clear skips the AACS library, as libaacs skips it itself
   (`scripts/libbluray-clear-units.patch`; libmmbd garbled The Odyssey's clear BD-J
   menu clips, writing past each unit over libbluray's state, and the player
   crashed). Its BD-J Java gets a missing `break` in
   `StreamInfo.getVideoSize()` (a sed line in `build-deps.sh`); calls into a disc app
   being destroyed no longer wait for it (`scripts/libbluray-bdj.patch`), which
-  deadlocked two apps for seconds at a title change; and
+  deadlocked two apps for seconds at a title change (the loader waits for those
+  calls, up to 1 s, before it starts the next title's apps); and
   (`scripts/libbluray-rate.patch`) a disc app's media clock stops at rate 0 and
   goes on from where it stopped, not from the last seek.
 - **What a player tells libbluray:** as a hardware player does, the feeder reports
