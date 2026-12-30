@@ -26,6 +26,19 @@ fn main() {
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
+const RT_MANIFEST: u16 = 24;
+
+/// A console program, so that a terminal waits for it and shows --help, but one that gets
+/// no console of its own when started from Explorer (Windows 11 24H2 on; before that, one
+/// shows until main's leave_console).
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
+    </windowsSettings>
+  </application>
+</assembly>"#;
 
 /// A .res file: the icon's images, its group (resource 1, which window.rs loads), and the
 /// version info Explorer's Details and Task Manager show.
@@ -45,6 +58,7 @@ fn resources(ico: &[u8], version: &str) -> Vec<u8> {
     }
     res.extend(resource(RT_GROUP_ICON, 1, &group));
     res.extend(resource(RT_VERSION, 1, &version_info(version)));
+    res.extend(resource(RT_MANIFEST, 1, MANIFEST.as_bytes()));
     res
 }
 

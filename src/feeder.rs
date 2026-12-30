@@ -6,9 +6,8 @@ use crate::bluray::*;
 use crate::overlay::Overlay;
 use crate::rewriter::{MenuTime, TimestampRewriter};
 use std::cell::Cell;
-use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -30,6 +29,8 @@ const END_MARGIN_US: i64 = 100_000;
 const END_HOLD_MAX: Duration = Duration::from_secs(5);
 /// At a still, with everything read played, the picture unchanged this long is the last.
 const STILL_SETTLED: Duration = Duration::from_millis(500);
+/// Events a key's menu commands may bring before reading goes on: a broken disc can make errors for ever.
+const COMMAND_EVENTS_MAX: usize = 100;
 const EVENT_DISCONTINUITY: u32 = 23;
 const EVENT_SEEK: u32 = 24;
 
@@ -258,7 +259,10 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                 }
                 if ev.event == EVENT_SOUND_EFFECT {
                     match disc.sound_effect(ev.param) {
-                        Some(samples) => _ = effect_tx.send(samples),
+                        Some(samples) => {
+                            eprintln!("[AUDIO] sound effect {} ({} ms)", ev.param, samples.len() / 2 / 48); // 48 kHz stereo
+                            _ = effect_tx.send(samples);
+                        }
                         None => eprintln!("[AUDIO] sound effect {} isn't on the disc", ev.param),
                     }
                 }
@@ -315,8 +319,20 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                 handle_still(ev, disc, still_ends);
             };
 
+            // Menus and subtitles from the stream belong with their frame, not with now.
+            let tag_menu = |rewriter: &mut TimestampRewriter| {
+                if overlay.menu_untagged() {
+                    match rewriter.take_menu_time() {
+                        MenuTime::At(t) => overlay.tag_menu(Some(t)),
+                        MenuTime::Now => overlay.tag_menu(None),
+                        MenuTime::NotYet => {}
+                    }
+                }
+            };
+
+            let mut was_at_end = false; // the last read ended the title
             let mut pending = None; // input that came while waiting for room
-            while !stop.load(Relaxed) {
+            'feed: while !stop.load(Relaxed) {
                 let mut mouse = None;
                 for input in pending.take().into_iter().chain(input_rx.try_iter()) {
                     if !matches!(input, Input::Room | Input::Mouse(..)) {
@@ -328,9 +344,16 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                             // A click lands where the pointer last moved, not where it was a batch ago.
                             if let Some((x, y)) = mouse.take() {
                                 overlay.immediately(|| disc.mouse_select(x, y));
+                                if !run_commands(&mut disc, &reading_, |ev, disc| handle(ev, disc, &mut rewriter, &mut still_ends, &mut playing)) {
+                                    break 'feed;
+                                }
                             }
                             overlay.immediately(|| disc.user_input(key));
                             key_sent.set(Some(Instant::now()));
+                            if !run_commands(&mut disc, &reading_, |ev, disc| handle(ev, disc, &mut rewriter, &mut still_ends, &mut playing)) {
+                                break 'feed;
+                            }
+                            tag_menu(&mut rewriter);
                             continue;
                         }
                         Input::Mouse(x, y) => {
@@ -394,6 +417,13 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                 }
                 if let Some((x, y)) = mouse {
                     overlay.immediately(|| disc.mouse_select(x, y));
+                    // Not at a title's end, still playing out: libbluray would move on.
+                    if ended.get().is_none() {
+                        if !run_commands(&mut disc, &reading_, |ev, disc| handle(ev, disc, &mut rewriter, &mut still_ends, &mut playing)) {
+                            break;
+                        }
+                        tag_menu(&mut rewriter);
+                    }
                 }
 
                 while let Some(ev) = disc.next_event() {
@@ -484,19 +514,14 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
                     disc.tried.failed("reading the disc failed"); // unless it was OPENED already
                     break;
                 }
-                // Menus and subtitles from the stream belong with their frame, not with now.
-                if overlay.menu_untagged() {
-                    match rewriter.take_menu_time() {
-                        MenuTime::At(t) => overlay.tag_menu(Some(t)),
-                        MenuTime::Now => overlay.tag_menu(None),
-                        MenuTime::NotYet => {}
-                    }
-                }
+                tag_menu(&mut rewriter);
                 overlay.tag_subtitles(|pts| rewriter.stream_us(pts));
-                // A still or BD-J idle: nothing to read, so don't spin.
-                if n == 0 && matches!(ev.event, EVENT_NONE | EVENT_STILL_TIME | EVENT_IDLE) {
+                // A still, BD-J idle or a title's end with nothing after it: nothing to read, so don't spin.
+                let at_end = ev.event == EVENT_END_OF_TITLE;
+                if n == 0 && (matches!(ev.event, EVENT_NONE | EVENT_STILL_TIME | EVENT_IDLE) || (at_end && was_at_end)) {
                     thread::sleep(IDLE_POLL);
                 }
+                was_at_end = at_end;
             }
             // `disc` drops here, so bd_close() runs on this thread after its last call.
         })
@@ -519,6 +544,27 @@ pub fn start(mut disc: Disc, rewrite: bool, overlay: Arc<Overlay>, mut on_event:
         generation: 0,
     };
     (Feeder { input, notes, pauses, effects, closed, thread, track, read, reading, film_ended }, reader)
+}
+
+/// Runs the menu commands a key or the mouse just left in libbluray, and handles what they
+/// bring. It would run them at the next read, which waits for room in the queue, and another
+/// key's would replace them. Reads no stream. False once libbluray can't go on.
+fn run_commands(disc: &mut Disc, reading: &AtomicBool, mut handle: impl FnMut(BdEvent, &mut Disc)) -> bool {
+    for _ in 0..COMMAND_EVENTS_MAX {
+        let mut ev = BdEvent::default();
+        reading.store(true, Relaxed);
+        let n = disc.read_ext(&mut [], &mut ev);
+        reading.store(false, Relaxed);
+        if n < 0 {
+            eprintln!("[DISC] libbluray stopped reading");
+            return false;
+        }
+        if ev.event == EVENT_NONE {
+            break;
+        }
+        handle(ev, disc);
+    }
+    true
 }
 
 /// A timed still (param = seconds) ends when skipped; param 0 waits for the user, as in VLC.
@@ -675,8 +721,30 @@ impl StreamReader {
 
     /// Reads stream bytes, stopping at a jump so the decoder can drop the old clip's leftovers.
     pub fn read_segment(&mut self, buf: &mut [u8]) -> Segment {
+        self.read_until(buf, None).unwrap_or(Segment::End)
+    }
+
+    /// Plain bytes, jumps ignored (for --dump): how many, 0 at the end. None if the disc
+    /// sends none for `limit`; jumps alone don't count, as libbluray repeats a title's end.
+    pub fn read_within(&mut self, buf: &mut [u8], limit: Duration) -> Option<usize> {
+        let deadline = Instant::now() + limit;
+        loop {
+            match self.read_until(buf, Some(deadline))? {
+                Segment::Data(n) => return Some(n),
+                Segment::Break => continue,
+                Segment::End => return Some(0),
+            }
+        }
+    }
+
+    /// read_segment, or None once `deadline` passes without data.
+    fn read_until(&mut self, buf: &mut [u8], deadline: Option<Instant>) -> Option<Segment> {
         while self.pos >= self.chunk.len() {
-            let chunk = self.rx.recv();
+            let chunk = match deadline.map(|d| d.saturating_duration_since(Instant::now())) {
+                None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(Duration::ZERO) => return None,
+                Some(left) => self.rx.recv_timeout(left),
+            };
             if chunk.is_ok() {
                 self.queued.fetch_sub(1, Relaxed);
                 let _ = self.room.send(Input::Room);
@@ -698,39 +766,59 @@ impl StreamReader {
                     self.flush = flush.is_some();
                     self.generation = flush.unwrap_or(self.generation);
                     self.playlist |= playlist;
-                    return Segment::Break;
+                    return Some(Segment::Break);
                 }
                 Ok(Chunk::Audio { pid, now }) => {
                     self.audio_pid = pid;
                     self.audio_switch |= now;
                 }
                 Ok(Chunk::Subtitles(pid)) => self.subtitle_pid = pid,
-                Err(_) => return Segment::End,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => return Some(Segment::End),
             }
         }
         let n = buf.len().min(self.chunk.len() - self.pos);
         buf[..n].copy_from_slice(&self.chunk[self.pos..self.pos + n]);
         self.pos += n;
-        Segment::Data(n)
-    }
-}
-
-/// Plain bytes, jumps ignored (for --dump).
-impl Read for StreamReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.read_segment(buf) {
-                Segment::Data(n) => return Ok(n),
-                Segment::Break => continue,
-                Segment::End => return Ok(0),
-            }
-        }
+        Some(Segment::Data(n))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dump_ends_when_only_jumps_come() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let (room, _room_rx) = mpsc::channel();
+        let mut reader = StreamReader {
+            rx,
+            queued: Arc::new(AtomicUsize::new(8)),
+            room,
+            chunk: Vec::new(),
+            pos: 0,
+            at_start: true,
+            started: false,
+            flush: false,
+            playlist: false,
+            audio_pid: 0x1100,
+            audio_switch: false,
+            subtitle_pid: 0,
+            skips: Arc::new(AtomicU64::new(0)),
+            generation: 0,
+        };
+        let mut buf = [0; 16];
+        let limit = Duration::from_millis(100);
+        tx.send(Chunk::Break { flush: None, playlist: true }).unwrap();
+        tx.send(Chunk::Data(vec![7; 5])).unwrap();
+        assert_eq!(reader.read_within(&mut buf, limit), Some(5), "past the jump");
+        // A title's end, over and over, as from a disc that goes nowhere.
+        let ends = thread::spawn(move || while tx.send(Chunk::Break { flush: None, playlist: false }).is_ok() {});
+        assert_eq!(reader.read_within(&mut buf, limit), None);
+        drop(reader);
+        ends.join().unwrap();
+    }
 
     fn ev(event: u32, param: u32) -> BdEvent {
         BdEvent { event, param }

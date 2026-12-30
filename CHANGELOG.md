@@ -2,6 +2,41 @@
 
 What changed in each release, with its date: the problem, then the fix. Newest first.
 
+## 1.0.4 (2026-12-30)
+
+### Added
+
+- **`kbluray --help`**
+  - **What:** lists the command line in the terminal. An unknown option now gives
+    an error instead of being opened as a disc.
+
+- **More in the log**
+  - **What:** `log=debug` also shows menu pages, button choices and keys. A disc's
+    button sounds are logged as they play, not only when one is missing.
+
+### Fixed
+
+- **Menu presses ran late or got lost**
+  - **Problem:** in menus of discs without Java, a button's action waited until the
+    player next read from the disc. A second press before that replaced it, and
+    while paused nothing happened until playback went on.
+  - **Fix:** the action runs right at the press. While paused, the menu or title
+    chosen shows its first picture.
+
+- **`--dump` never ended on some discs**
+  - **Problem:** with less on the disc than `--mb` asks for, or at a menu waiting
+    for a key, it ran on for ever and filled the log.
+  - **Fix:** it stops once the disc has sent nothing for 30 s, and keeps what it
+    has. At a title's end with nothing after it, the player no longer reads
+    without pause, which also kept a processor core busy.
+
+### Changed
+
+- **A terminal waits for the player**
+  - **What:** `kbluray` in a terminal gives the prompt back when the player closes,
+    as other programs do. Closing the terminal doesn't close the player. Before
+    Windows 11 24H2, a console window flashes up when KBluRay starts from Explorer.
+
 ## 1.0.3 (2026-11-28)
 
 ### Fixed

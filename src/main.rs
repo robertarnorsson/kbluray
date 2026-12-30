@@ -1,11 +1,7 @@
 //! KBluRay: a Blu-ray player with disc menus. libbluray navigates and draws the menus,
 //! FFmpeg (through kbdec) decodes, and a Win32 window shows it, timed by the audio.
 //!
-//! Usage: kbluray [DISC] [--dump FILE [--mb N] [--raw]]
-//!   --dump writes N MB (default 200) of the stream the decoder would get, for ffprobe;
-//!   --raw skips the timestamp rewriter.
-
-#![windows_subsystem = "windows"]
+//! Usage: see USAGE (kbluray --help).
 
 mod audio;
 mod bluray;
@@ -34,7 +30,7 @@ use overlay::Overlay;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void};
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -79,9 +75,38 @@ const OPEN_HINT: &str = "\nOr click to open a disc folder or ISO file.";
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// After a skip, audio waits at most this long for the first new picture.
 const AUDIO_HOLD_LIMIT: Duration = Duration::from_secs(3);
+/// --dump stops once the disc has sent nothing for this long. Not at a title's end: that may be the intro's.
+const DUMP_GIVE_UP: Duration = Duration::from_secs(30);
+const USAGE: &str = r"Usage: kbluray [DISC] [OPTIONS]
+
+  DISC           a drive (E:), a disc folder (with BDMV in it) or an .iso file.
+                 Without one, the drive's disc plays; with two or more drives,
+                 a list comes up.
+
+Options:
+  --dump FILE    write the stream the decoder would get to FILE instead of
+                 playing, to check it with ffprobe
+  --mb N         how much --dump writes, in MB (default 200)
+  --raw          --dump without the timestamp rewriting
+  -h, --help     show this help
+
+Settings go in kbluray.conf, next to the exe or in %APPDATA%\KBluRay\.
+The manual (kbluray.html) lists them.";
 
 fn main() {
     dll::quiet_errors();
+    // Before the log starts: it would replace the last run's kbluray.log.
+    if let Some(asked) = help_asked(std::env::args().skip(1)) {
+        match asked {
+            Ok(()) => println!("{USAGE}"),
+            Err(option) => {
+                eprintln!("Unknown option: {option}\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    leave_console();
     log::capture();
     eprintln!("[KBLURAY] version {}", env!("CARGO_PKG_VERSION"));
     // A panic on any thread would otherwise freeze the picture without a word.
@@ -165,7 +190,7 @@ fn set_library_log_level(level: config::LogLevel) {
     let (ffmpeg, bluray_mask) = match level {
         config::LogLevel::Normal => return,
         config::LogLevel::Quiet => (16, None),          // AV_LOG_ERROR; libbluray only logs errors already
-        config::LogLevel::Debug => (40, Some(0x23840)), // AV_LOG_VERBOSE; DBG_CRIT, BLURAY, HDMV, BDJ and JNI
+        config::LogLevel::Debug => (40, Some(0x2B840)), // AV_LOG_VERBOSE; DBG_CRIT, BLURAY, HDMV, BDJ, GC (menu pages, buttons and keys) and JNI
     };
     unsafe { av_log_set_level(ffmpeg) };
     // BD_DEBUG_MASK, set by hand, wins.
@@ -538,6 +563,41 @@ fn idle(renderer: &mut Renderer, events: &Receiver<Event>, mut redraw: bool) -> 
     Some(rest)
 }
 
+/// `Some(Ok)` for --help (-h, /?), `Some(Err(option))` for an option we don't know.
+fn help_asked(mut args: impl Iterator<Item = String>) -> Option<Result<(), String>> {
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dump" | "--mb" => _ = args.next(), // their value may start with '-'
+            "--raw" => {}
+            "--help" | "-h" | "/?" => return Some(Ok(())),
+            _ if arg.starts_with('-') => return Some(Err(arg)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Lets go of the terminal kbluray was run from, so that closing it doesn't close the player.
+/// Before Windows 11 24H2, it also closes the console Windows opens for a start from Explorer.
+fn leave_console() {
+    const FILE_TYPE_CHAR: u32 = 2;
+    unsafe extern "system" {
+        fn GetStdHandle(id: u32) -> *mut c_void;
+        fn SetStdHandle(id: u32, handle: *mut c_void) -> i32;
+        fn GetFileType(file: *mut c_void) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    unsafe {
+        // The console's handles go with it: the log mustn't write to them. Redirects stay.
+        for id in [-10i32, -11, -12].map(|id| id as u32) {
+            if GetFileType(GetStdHandle(id)) == FILE_TYPE_CHAR {
+                SetStdHandle(id, std::ptr::null_mut());
+            }
+        }
+        FreeConsole();
+    }
+}
+
 /// Reports a fatal error (in a message box: there's no console) and exits.
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
@@ -691,6 +751,9 @@ fn play(renderer: &mut Renderer, events: &Receiver<Event>, decoder: &Decoder, fe
                     Some(action) => {
                         if let Some(key) = disc_key(action) {
                             feeder.send_key(key);
+                            if paused {
+                                paused_skip.get_or_insert(decoder.generation.load(Relaxed)); // it may jump, as a skip does
+                            }
                         }
                     }
                     None => match keys::on_second_press(vk, overlay.menu_shown()) {
@@ -707,6 +770,9 @@ fn play(renderer: &mut Renderer, events: &Receiver<Event>, decoder: &Decoder, fe
                     if let Some((dx, dy)) = on_video(x, y) {
                         eprintln!("[INPUT] click at {dx},{dy}");
                         feeder.send_key(KEY_MOUSE_ACTIVATE);
+                        if paused {
+                            paused_skip.get_or_insert(decoder.generation.load(Relaxed));
+                        }
                     }
                 }
                 Event::MouseMove(..) | Event::Click(..) => {}
@@ -919,8 +985,9 @@ fn play(renderer: &mut Renderer, events: &Receiver<Event>, decoder: &Decoder, fe
             clock = None; // a still: the stream's timestamps ran on without its time
         }
 
-        // Waiting on the disc isn't a still: menu changes still wait for their pictures.
-        let shown_pts = current.as_ref().and_then(|f| f.pts_us).filter(|_| starved.is_some() || last_shown.elapsed() < STILL_AFTER);
+        // Waiting on the disc, or for a paused jump's first picture, isn't a still: menu changes wait for their pictures.
+        let jumping = paused_skip.is_some_and(|g| decoder.generation.load(Relaxed) > g);
+        let shown_pts = current.as_ref().and_then(|f| f.pts_us).filter(|_| starved.is_some() || jumping || last_shown.elapsed() < STILL_AFTER);
         overlay.set_picture(current.as_ref().and_then(|f| f.pts_us));
         overlay.advance(shown_pts);
         overlay.advance_subtitles(current.as_ref().and_then(|f| f.pts_us), current.as_ref().is_some_and(|f| f.pq));
@@ -1100,7 +1167,10 @@ fn dump_stream(mut reader: StreamReader, path: &Path, limit_mb: u64) {
     let mut total = 0u64;
     let mut buf = vec![0u8; 1 << 16];
     while total < limit {
-        let n = reader.read(&mut buf).expect("read stream");
+        let Some(n) = reader.read_within(&mut buf, DUMP_GIVE_UP) else {
+            eprintln!("[DUMP] nothing more from the disc for {} s (its end, or a menu waiting for a key): stopping", DUMP_GIVE_UP.as_secs());
+            break;
+        };
         if n == 0 {
             break;
         }
@@ -1163,7 +1233,17 @@ impl EventLog {
 
 #[cfg(test)]
 mod tests {
-    use super::disc_root;
+    use super::{disc_root, help_asked};
+
+    #[test]
+    fn help_and_unknown_options() {
+        let ask = |args: &[&str]| help_asked(args.iter().map(|a| a.to_string()));
+        assert_eq!(ask(&["E:"]), None);
+        assert_eq!(ask(&["E:", "--dump", "-out.ts", "--mb", "5", "--raw"]), None);
+        assert_eq!(ask(&["--help"]), Some(Ok(())));
+        assert_eq!(ask(&["/?"]), Some(Ok(())));
+        assert_eq!(ask(&["E:", "--dump", "x.ts", "--bogus"]), Some(Err("--bogus".into())));
+    }
 
     #[test]
     fn picked_files_play_from_their_disc() {

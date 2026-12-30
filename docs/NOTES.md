@@ -402,7 +402,7 @@ is harmless (checked on the Oppenheimer UHD):
 - **"Re-registering of platform native method"** (Java, at start): libbluray
   registers its native calls a second time. Harmless.
 
-**libbluray's own trace.** `log=debug` in `kbluray.conf` turns on `0x23840` (with
+**libbluray's own trace.** `log=debug` in `kbluray.conf` turns on `0x2B840` (with
 FFmpeg's detail). For other bits, set `BD_DEBUG_MASK` before starting; it wins over
 `log=`. Useful bits:
 
@@ -412,6 +412,7 @@ FFmpeg's detail). For other bits, set `BD_DEBUG_MASK` before starting; it wins o
 | `0x800` | errors (the default) |
 | `0x1000` | the HDMV menu VM |
 | `0x2000` | BD-J |
+| `0x8000` | menu graphics: pages, button choices, keys |
 | `0x20000` | Java to native calls |
 
 E.g. `0x22800` shows what a BD-J menu asks of libbluray.

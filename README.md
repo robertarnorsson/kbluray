@@ -153,9 +153,12 @@ runs the tests and builds the exe. It packs `dist\KBluRay-<version>-windows-x64.
 committed repository, which the LGPL asks to publish alongside). Commit first. The
 rebuilt libraries differ from the checked-in ones only in their build timestamps.
 
+`kbluray --help` lists the command line. A terminal waits until the player closes;
+`start kbluray` gives the prompt back at once.
 `kbluray DISC --dump FILE [--mb N] [--raw]` writes N MB (default 200) of the stream
 the decoder would get to FILE instead of playing, to check timestamps with ffprobe;
-`--raw` skips the timestamp rewriting.
+`--raw` skips the timestamp rewriting. It stops early when the disc sends nothing for
+30 s: its end, or a menu waiting for a key.
 
 How it works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); debugging help and
 what each log line means are in [docs/NOTES.md](docs/NOTES.md).

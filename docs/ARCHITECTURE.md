@@ -124,7 +124,12 @@ so a slow disc read (the drive retrying, a bitrate peak) doesn't stall the pictu
 0.3 s gave Project Hail Mary's UHD short stutters. Menus too: a jump within 1 s of
 a key (a menu choice, the top menu) is taken as the key's doing and flushes what's
 queued, as a skip does (below), so the choice shows at once however far ahead
-reading runs. Some discs mux their audio further ahead of the video than that
+reading runs. libbluray only stores the commands of the button pressed and runs them
+at the next read, which waits for room in the queue; another key before then would
+replace them. So the feeder runs them right after each key and mouse move, with a
+read of no bytes (`run_commands` in `feeder.rs`). Not after a mouse move at a title's
+end, still playing out: libbluray would go on to the next title. While paused, a
+menu's jump shows its first picture, as a skip does. Some discs mux their audio further ahead of the video than that
 (Moon's LPCM menu); there, the cap would starve the video decoder, and frames came
 later and later. So while fewer than 8 video packets are waiting, the audio queue
 may grow to 3 s.
@@ -455,7 +460,7 @@ they play while the film is paused, and they never touch its clock.
   they may again.
 - Errors about the disc show in the window and the player waits for another disc;
   the few that stop the player (no OpenGL, the jars can't be unpacked) show in a
-  message box: it's a GUI app with no console.
+  message box: it lets go of the terminal's console at the start (`leave_console`).
   A console blocked playback whenever text in it was selected, which showed up as a
   hang.
 - The log view (L): at startup, before anything else, stdout and stderr are swapped
